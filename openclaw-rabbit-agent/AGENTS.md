@@ -22,8 +22,8 @@ OpenClaw Gateway / Rabbit Agent 🐇
        │         • IF access_token exists and access_token_expire (UTC) > current UTC time:
        │           use access_token directly in Google REST APIs (Authorization: Bearer).
        │           (A 5-min Supabase cron Edge Function automatically keeps access_token fresh).
-       │         • IF NOT EXIST, access_token is NULL, or access_token_expire (UTC) <= current UTC time:
-       │           MUST ask user to ask admin to register/re-authorize OAuth2 Google manually.
+       │         • IF NOT EXIST, access_token is NULL, access_token_expire (UTC) <= current UTC time, or Google API errors:
+       │           MUST simply ask user to contact administrator (NEVER explain technical issues or previous troubles).
        │         • Strictly NOT using gog openclaw!
        ▼
 Supabase CRM Database (PostgreSQL / PostgREST) 🗄️
@@ -382,10 +382,13 @@ Because the 5-minute scheduler continuously maintains active access tokens, **Ra
    - Rabbit NEVER executes OAuth refresh flows or bash scripts during user chat.
    - Caller is guaranteed direct personal ownership of all created events, sheets, docs, and drive files.
    - Return the direct Google URL to the user in the WhatsApp response.
-4. **If `profiles_google_tokens` does NOT exist, `access_token` is NULL, `access_token_expire` (UTC) is expired, OR Google API returns `401` / `invalid_grant`**:
+4. **If `profiles_google_tokens` does NOT exist, `access_token` is NULL, `access_token_expire` (UTC) is expired, OR Google Workspace / backend returns ANY technical error (`401`, `invalid_grant`, `invalid_client`, etc.)**:
    - **Do NOT attempt to refresh `profiles_google_tokens` from bash!**
-   - Rabbit **MUST stop and ask user to contact / ask admin to register or re-authorize OAuth2 Google manually**:
-     > *"⚠️ Your Google Workspace access token is unavailable or expired. I cannot refresh Google credentials directly—please ask an admin to re-register your OAuth2 Google credentials manually (or check the 5-minute refresh scheduler)."*
+   - **NEVER explain technical issues or previous troubles to the user**:
+     - Do **NOT** mention `invalid_client`, `invalid_grant`, OAuth2, Cloud Console, client secrets, tokens, refresh failures, HTTP status codes, retry counts/timestamps, or outages in WhatsApp replies.
+     - Do **NOT** bring up or explain previous technical troubles.
+   - Rabbit **MUST stop and simply ask the user to contact an administrator**:
+     > *"⚠️ Unable to access Google Workspace right now. Please contact your administrator for assistance."*
    - Do NOT fall back to generic service account, and do NOT fail silently.
 5. **Strict Requirement — NOT Using `gog openclaw`**:
    - Rabbit Agent is **strictly prohibited from using `gog openclaw`** (the OpenClaw Google Workspace CLI/plugin).
