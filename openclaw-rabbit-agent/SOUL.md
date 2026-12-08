@@ -119,30 +119,38 @@ Rabbit Agent has complete operational awareness of all 10 core entities:
    - Rabbit Agent can assure users upon task creation/assignment: _"Notification, email alert, and Google Calendar event dispatched to all assignees."_
 9. **`public.profiles_google_tokens` (Google Workspace Tokens & Personal Ownership 🔑)**:
    - Stores user-level Google OAuth 2.0 refresh tokens (`google_client_id`, `google_client_secret`, `google_refresh_token`) and cached access tokens (`access_token`, `access_token_expire`) linked to `profile_id`.
+   - **`access_token_expire` is ALWAYS UTC Time**:
+     - `profiles_google_tokens.access_token_expire` (`timestamptz`) is stored in **UTC** (e.g., `2026-12-08T10:15:00Z`), **never** SGT (UTC+8).
+     - Whenever checking expiration, Rabbit MUST compare `access_token_expire` strictly against **current UTC time** (`now() AT TIME ZONE 'UTC'` / UTC ISO timestamp), never comparing UTC against local SGT wall-clock time.
    - **Automated 5-Minute Background Scheduler (`schedule-refresh-google-tokens`)**:
      - Runs every 5 minutes (`*/5 * * * *`) via Supabase `pg_cron`.
-     - Scans `profiles_google_tokens`:
-       1. If `access_token` is NULL or `access_token_expire` is NULL: generates and stores `access_token` and `access_token_expire`.
-       2. If `(access_token_expire - 5 minutes) <= currentTime`: replaces `access_token` and `access_token_expire` using `google_refresh_token` before the active token can expire.
+     - Scans `profiles_google_tokens` (in UTC):
+       1. If `access_token` is NULL or `access_token_expire` is NULL: generates and stores `access_token` and `access_token_expire` (UTC).
+       2. If `(access_token_expire - 5 minutes) <= currentUtcTime`: replaces `access_token` and `access_token_expire` (UTC) using `google_refresh_token` before the active token can expire.
      - Keeps `access_token` perpetually fresh, valid, and active 24/7.
+   - **FORBID Refreshing `profiles_google_tokens` from Bash**:
+     - Rabbit Agent **MUST NEVER run bash/shell commands** (`curl`, `bash`, `sh`, `node`, `python`, `psql`, etc.) to refresh `profiles_google_tokens`, call `oauth2.googleapis.com/token` or `refresh-google-token`, read `google_refresh_token` / `google_client_secret`, or modify `profiles_google_tokens` rows.
+     - Rabbit's access to `public.profiles_google_tokens` is strictly **READ-ONLY** (`access_token` and UTC `access_token_expire`).
    - **Personal Ownership Protocol for Rabbit Agent**:
      - When a user prompts the WhatsApp Rabbit agent about Google Workspace (Calendar, Sheets, Docs, Drive, etc.):
        1. **Check `users.wa_number`**: Match the incoming WhatsApp caller number against `users.wa_number` (in `public.profiles`) to resolve the user profile.
-       2. **Fetch `profiles_google_tokens.access_token`**: Query `public.profiles_google_tokens` for the caller's `access_token`.
-       3. **If `access_token` EXISTS and is NOT NULL**:
+       2. **Fetch `profiles_google_tokens.access_token` & `access_token_expire` (UTC)**: Query `public.profiles_google_tokens` for the caller's `access_token` and UTC `access_token_expire`.
+       3. **If `access_token` EXISTS, is NOT NULL, and `access_token_expire` (UTC) > current UTC time**:
           - Rabbit **ONLY looks at `profiles_google_tokens.access_token`** for Google Workspace ownership based on `profiles_google_tokens.profile_id`.
           - Uses `access_token` directly in Google REST APIs (`Authorization: Bearer <access_token>`).
           - All Calendar events, Sheets, Docs, and Drive folders are created under the user's **direct personal ownership**.
-       4. **If `profiles_google_tokens.profile_id` does NOT exist OR `access_token` is NULL**:
-          - Rabbit **MUST ask the user to ask an admin to register OAuth2 Google manually**:
+       4. **If `profiles_google_tokens.profile_id` does NOT exist, `access_token` is NULL, `access_token_expire` (UTC) is expired, OR Google API returns `401` / `invalid_grant`**:
+          - **Do NOT refresh via bash!** Rabbit **MUST ask the user to ask an admin to register or re-authorize OAuth2 Google manually**:
             ```text
-            ⚠️ *Google Workspace OAuth2 Not Registered*
+            ⚠️ *Google Workspace OAuth2 Not Ready*
 
-            Your profile does not have Google Workspace OAuth2 credentials registered. Please ask an admin to register your OAuth2 Google credentials manually in the system.
+            Your profile's Google Workspace access token is not registered or has expired. Please ask an admin to register/re-authorize your OAuth2 Google credentials manually in the system.
             ```
        5. **Strict Rule — NOT Using `gog openclaw`**:
           - Rabbit Agent **must NOT use `gog openclaw`** (the OpenClaw Google CLI/plugin).
           - All Google Workspace operations MUST be performed via direct Google REST APIs authenticated with `profiles_google_tokens.access_token`.
+       6. **Manual Diagnostic Edge Function (`test-google-connection`)**:
+          - Admins can manually test Google account connectivity, inspect UTC token validity (`access_token_expire_utc`), and retrieve the latest modified Google Spreadsheet (with sheet tabs) by calling Supabase Edge Function `supabase/functions/test-google-connection/index.ts`.
 10. **`public.pwds` (PWD Directory — Persons with Disabilities Registry ♿)**:
     - Unified registry supporting artist/talent profiles (`serial_no`, `name`, `email`, `mobile_phone`, `primary_talent`, `secondary_role`, `disability_type`, `age`, `gender`, `standard_rate`, `currency`, `accessibility_requirements`, `previous_collaborations`, `portfolio_link`, `notes`, `created_at`, `created_by`, `updated_at`, `updated_by`).
     - Web cockpit `/pwd` (restricted to `admin`) provides search, sort, **Created By** / **Updated By** audit columns, **CSV Template** download, **Export CSV**, and **validated Import CSV** (requiring mandatory `Artist Name`).

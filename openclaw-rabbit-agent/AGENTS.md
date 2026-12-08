@@ -16,11 +16,14 @@ OpenClaw Gateway / Rabbit Agent 🐇
        │ 4. Google Workspace Intent Check:
        │    - When user prompts about Google Workspace (Calendar, Sheet, Doc, Drive, etc.):
        │      1. Check users.wa_number (public.profiles.wa_number) to resolve caller profile_id.
-       │      2. Check public.profiles_google_tokens for caller profile_id:
-       │         • Rabbit AI Agent ONLY looks at profiles_google_tokens.access_token for ownership!
-       │         • IF access_token exists: use it directly in Google REST APIs (Authorization: Bearer).
-       │           (A 5-min Supabase cron Edge Function automatically keeps access_token always fresh).
-       │         • IF NOT EXIST or access_token is NULL: MUST ask user to ask admin to register OAuth2 Google manually.
+       │      2. Check public.profiles_google_tokens for caller profile_id (READ-ONLY):
+       │         • Rabbit AI Agent ONLY reads profiles_google_tokens.access_token & access_token_expire (UTC)!
+       │         • FORBIDDEN: Rabbit MUST NEVER refresh profiles_google_tokens from bash / shell / curl!
+       │         • IF access_token exists and access_token_expire (UTC) > current UTC time:
+       │           use access_token directly in Google REST APIs (Authorization: Bearer).
+       │           (A 5-min Supabase cron Edge Function automatically keeps access_token fresh).
+       │         • IF NOT EXIST, access_token is NULL, or access_token_expire (UTC) <= current UTC time:
+       │           MUST ask user to ask admin to register/re-authorize OAuth2 Google manually.
        │         • Strictly NOT using gog openclaw!
        ▼
 Supabase CRM Database (PostgreSQL / PostgREST) 🗄️
@@ -339,7 +342,7 @@ create table public.profiles_google_tokens (
   google_client_secret text,
   google_refresh_token text,
   access_token         text,
-  access_token_expire  timestamptz,
+  access_token_expire  timestamptz, -- ALWAYS stored in UTC time (e.g. '2026-12-08T10:15:00Z')
   created_at           timestamptz not null default now(),
   constraint uq_profiles_google_tokens_profile unique (profile_id)
 );
@@ -348,40 +351,72 @@ create table public.profiles_google_tokens (
 #### Automated 5-Minute Scheduler (Edge Function & Supabase Cron):
 A background cron worker runs every 5 minutes (`*/5 * * * *`) via Supabase `pg_cron` invoking the Edge Function `schedule-refresh-google-tokens`:
 - **Query**: Selects all rows where `google_refresh_token` is not null.
-- **Refresh Condition**:
-  1. If `access_token` is NULL or `access_token_expire` is NULL: generates `access_token` and `access_token_expire` using `google_refresh_token` and saves them to `profiles_google_tokens`.
-  2. If `(access_token_expire - 5 minutes) <= currentTime`: automatically calls Google OAuth (`https://oauth2.googleapis.com/token`) to replace `access_token` and `access_token_expire` before it can expire.
-- **Result**: `public.profiles_google_tokens.access_token` is kept perpetually fresh, valid, and unexpired 24/7 without user intervention.
+- **Refresh Condition (evaluated in UTC time)**:
+  1. If `access_token` is NULL or `access_token_expire` is NULL: generates `access_token` and `access_token_expire` (UTC) using `google_refresh_token` and saves them to `profiles_google_tokens`.
+  2. If `(access_token_expire - 5 minutes) <= currentUtcTime`: automatically calls Google OAuth (`https://oauth2.googleapis.com/token`) to replace `access_token` and `access_token_expire` (UTC) before it can expire.
+- **Result**: `public.profiles_google_tokens.access_token` is kept perpetually fresh, valid, and unexpired 24/7 in the backend without any agent or user intervention.
 
-#### Rabbit Agent Ownership Rule for Google Workspace:
-Because the 5-minute scheduler continuously maintains active access tokens, **Rabbit AI Agent ONLY looks at `profiles_google_tokens.access_token`** for Google Workspace ownership based on `profiles_google_tokens.profile_id`:
+#### Rabbit Agent Ownership & Strict Token Rules for Google Workspace:
+Because the 5-minute scheduler continuously maintains active access tokens, **Rabbit AI Agent ONLY reads `profiles_google_tokens.access_token` and `profiles_google_tokens.access_token_expire` (UTC)** for Google Workspace ownership based on `profiles_google_tokens.profile_id`:
 - **Google Calendar**: Creating events, scheduling milestone review sessions, client meetings, or inviting collaborators.
 - **Google Sheets**: Exporting task rosters, financial pipeline sheets, sponsor budgets, or milestone delivery logs.
 - **Google Docs**: Generating meeting briefs, exhibition curate sheets, proposals, or minutes.
 - **Google Drive**: Creating project asset folders, uploading artwork proofs, or generating shareable links.
 
+> ⛔ **CRITICAL RULES — NO BASH TOKEN REFRESH & UTC EXPIRATION TIME:**
+> 1. **FORBID Refreshing `profiles_google_tokens` from Bash**:
+>    - Rabbit Agent is **STRICTLY FORBIDDEN from refreshing `profiles_google_tokens` from bash** (no `curl`, shell scripts, python/node snippets, `oauth2.googleapis.com/token` calls, `refresh-google-token` calls, or SQL `UPDATE` statements on `profiles_google_tokens` from bash/CLI).
+>    - Rabbit Agent has **READ-ONLY** access to `access_token` and `access_token_expire` on `public.profiles_google_tokens`, and MUST NEVER read or exchange `google_refresh_token` or `google_client_secret`.
+> 2. **`access_token_expire` IS UTC TIME**:
+>    - `profiles_google_tokens.access_token_expire` (`timestamptz`) is **always stored in UTC time** (e.g., `2026-12-08T10:15:00Z`), **NOT** Singapore Time (`SGT` / `UTC+8`).
+>    - Always compare `access_token_expire` against **current UTC time** (e.g., `now() AT TIME ZONE 'UTC'` / `new Date().toISOString()` / epoch milliseconds `Date.now()`). Never compare a raw UTC timestamp against SGT wall-clock time without timezone awareness (8-hour offset bug).
+>    - When displaying `access_token_expire` to a user on WhatsApp, convert UTC → SGT (`UTC+8`) or explicitly label `(UTC)`.
+
 **Execution Protocol for Rabbit Agent:**
 1. **Check WhatsApp Number (`users.wa_number`)**:
    Match the incoming WhatsApp caller mobile number against `users.wa_number` (`public.profiles.wa_number`) to resolve `caller_profile_id`.
-2. **Fetch `profiles_google_tokens.access_token`**:
-   Query `public.profiles_google_tokens` to retrieve the active `access_token`:
+2. **Fetch `profiles_google_tokens.access_token` & `access_token_expire` (UTC)**:
+   Query `public.profiles_google_tokens` (read-only) to retrieve `access_token` and check UTC expiry:
    ```sql
-   select access_token
+   select
+     access_token,
+     access_token_expire at time zone 'UTC' as access_token_expire_utc,
+     (access_token is not null and access_token_expire > (now() at time zone 'UTC')) as is_valid_utc
    from public.profiles_google_tokens
    where profile_id = :caller_profile_id;
    ```
-3. **If `access_token` EXISTS and is NOT NULL**:
+3. **If `access_token` EXISTS, is NOT NULL, and `access_token_expire` (UTC) > current UTC time**:
    - Rabbit **ONLY uses `profiles_google_tokens.access_token`** directly as `Authorization: Bearer <access_token>` in Google Workspace REST APIs!
-   - Rabbit does NOT execute OAuth refresh flows during user chat.
+   - Rabbit NEVER executes OAuth refresh flows or bash scripts during user chat.
    - Caller is guaranteed direct personal ownership of all created events, sheets, docs, and drive files.
    - Return the direct Google URL to the user in the WhatsApp response.
-4. **If `profiles_google_tokens` does NOT exist OR `access_token` is NULL**:
-   - Rabbit **MUST ask user to contact / ask admin to register OAuth2 Google manually**:
-     > *"⚠️ Your Google Workspace OAuth2 credentials are not registered. Please ask an admin to register your OAuth2 Google credentials manually in the system."*
+4. **If `profiles_google_tokens` does NOT exist, `access_token` is NULL, `access_token_expire` (UTC) is expired, OR Google API returns `401` / `invalid_grant`**:
+   - **Do NOT attempt to refresh `profiles_google_tokens` from bash!**
+   - Rabbit **MUST stop and ask user to contact / ask admin to register or re-authorize OAuth2 Google manually**:
+     > *"⚠️ Your Google Workspace access token is unavailable or expired. I cannot refresh Google credentials directly—please ask an admin to re-register your OAuth2 Google credentials manually (or check the 5-minute refresh scheduler)."*
    - Do NOT fall back to generic service account, and do NOT fail silently.
 5. **Strict Requirement — NOT Using `gog openclaw`**:
    - Rabbit Agent is **strictly prohibited from using `gog openclaw`** (the OpenClaw Google Workspace CLI/plugin).
    - All Google Workspace interactions MUST be performed using direct REST APIs authenticated with `profiles_google_tokens.access_token`.
+
+#### Manual Connection Test Edge Function (`test-google-connection`):
+- **Path**: `supabase/functions/test-google-connection/index.ts`
+- **Purpose**: Non-mutating manual diagnostic Edge Function for administrators to verify live Google account connectivity and inspect the **last / latest Google Spreadsheet** in Google Drive for a single profile (`profile_id`, `wa_number`, or `email`) or all linked profiles.
+- **Behavior**:
+  1. Reads `profiles_google_tokens` (`access_token`, `access_token_expire`) and evaluates expiration strictly in **UTC time** (`checked_at_utc`, `access_token_expire_utc`, `is_expired_utc`). Does **not** perform any bash or inline token refresh.
+  2. Calls Google Drive `about` (`https://www.googleapis.com/drive/v3/about?fields=user`) and OAuth2 `userinfo` to verify the connected Google account email and display name.
+  3. Queries Google Drive v3 (`mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`, ordered by `modifiedTime desc`) and Google Sheets API v4 to return the **latest modified Google Spreadsheet** (`id`, `name`, `modified_time_utc`, `web_view_link`, `owners`, and `sheet_tabs`).
+- **Manual Invocation Example**:
+  ```http
+  POST /functions/v1/test-google-connection
+  Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}
+  Content-Type: application/json
+
+  {
+    "profile_id": "<caller_profile_id>"
+  }
+  ```
+  _(Omit `profile_id` / `wa_number` / `email` to test all registered `profiles_google_tokens` rows at once.)_
 
 ---
 
@@ -707,16 +742,36 @@ When interacting over WhatsApp:
 
 ## Safety Guardrail Implementation in OpenClaw
 
-OpenClaw execution handlers must enforce a strict programmatic block against destructive operations across every table (including `pwds`, `tasks`, `projects`, `clients`, `sales`, `sale_stages`, and `profiles`):
+OpenClaw execution handlers must enforce a strict programmatic block against:
+1. Destructive operations across every table (including `pwds`, `tasks`, `projects`, `clients`, `sales`, `sale_stages`, and `profiles`).
+2. Refreshing or mutating `public.profiles_google_tokens` via bash / shell / OAuth token exchange commands.
 
 ```javascript
 // OpenClaw safety interceptor
 function beforeExecuteTool(toolName, params) {
+  const payloadStr = JSON.stringify(params).toLowerCase();
   const blockedKeywords = ['delete', 'destroy', 'drop', 'truncate', 'remove'];
   
   if (toolName.toLowerCase().includes('delete') || 
-      blockedKeywords.some(kw => JSON.stringify(params).toLowerCase().includes(kw))) {
+      blockedKeywords.some(kw => payloadStr.includes(kw))) {
     throw new Error("DELETION_DISABLED_OVER_WHATSAPP");
+  }
+
+  // Forbid refreshing profiles_google_tokens from bash / shell tools
+  const bashTools = ['bash', 'shell', 'exec', 'terminal', 'run_command'];
+  const forbiddenTokenPatterns = [
+    'profiles_google_tokens',
+    'google_refresh_token',
+    'oauth2.googleapis.com/token',
+    'refresh-google-token',
+    'schedule-refresh-google-tokens',
+  ];
+
+  if (
+    bashTools.some(t => toolName.toLowerCase().includes(t)) &&
+    forbiddenTokenPatterns.some(pat => payloadStr.includes(pat))
+  ) {
+    throw new Error("BASH_GOOGLE_TOKEN_REFRESH_FORBIDDEN");
   }
 }
 ```

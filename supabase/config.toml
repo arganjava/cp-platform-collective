@@ -408,3 +408,9 @@ verify_jwt = false
 import_map = "./functions/send-notification-email/deno.json"
 entrypoint = "./functions/send-notification-email/index.ts"
 
+[functions.test-google-connection]
+enabled = true
+verify_jwt = true
+import_map = "./functions/test-google-connection/deno.json"
+entrypoint = "./functions/test-google-connection/index.ts"
+
