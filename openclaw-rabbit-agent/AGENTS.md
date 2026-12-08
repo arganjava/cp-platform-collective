@@ -348,14 +348,6 @@ create table public.profiles_google_tokens (
 );
 ```
 
-#### Automated 5-Minute Scheduler (Edge Function & Supabase Cron):
-A background cron worker runs every 5 minutes (`*/5 * * * *`) via Supabase `pg_cron` invoking the Edge Function `schedule-refresh-google-tokens`:
-- **Query**: Selects all rows where `google_refresh_token` is not null.
-- **Refresh Condition (evaluated in UTC time)**:
-  1. If `access_token` is NULL or `access_token_expire` is NULL: generates `access_token` and `access_token_expire` (UTC) using `google_refresh_token` and saves them to `profiles_google_tokens`.
-  2. If `(access_token_expire - 5 minutes) <= currentUtcTime`: automatically calls Google OAuth (`https://oauth2.googleapis.com/token`) to replace `access_token` and `access_token_expire` (UTC) before it can expire.
-- **Result**: `public.profiles_google_tokens.access_token` is kept perpetually fresh, valid, and unexpired 24/7 in the backend without any agent or user intervention.
-
 #### Rabbit Agent Ownership & Strict Token Rules for Google Workspace:
 Because the 5-minute scheduler continuously maintains active access tokens, **Rabbit AI Agent ONLY reads `profiles_google_tokens.access_token` and `profiles_google_tokens.access_token_expire` (UTC)** for Google Workspace ownership based on `profiles_google_tokens.profile_id`:
 - **Google Calendar**: Creating events, scheduling milestone review sessions, client meetings, or inviting collaborators.
@@ -398,25 +390,6 @@ Because the 5-minute scheduler continuously maintains active access tokens, **Ra
 5. **Strict Requirement — NOT Using `gog openclaw`**:
    - Rabbit Agent is **strictly prohibited from using `gog openclaw`** (the OpenClaw Google Workspace CLI/plugin).
    - All Google Workspace interactions MUST be performed using direct REST APIs authenticated with `profiles_google_tokens.access_token`.
-
-#### Manual Connection Test Edge Function (`test-google-connection`):
-- **Path**: `supabase/functions/test-google-connection/index.ts`
-- **Purpose**: Non-mutating manual diagnostic Edge Function for administrators to verify live Google account connectivity and inspect the **last / latest Google Spreadsheet** in Google Drive for a single profile (`profile_id`, `wa_number`, or `email`) or all linked profiles.
-- **Behavior**:
-  1. Reads `profiles_google_tokens` (`access_token`, `access_token_expire`) and evaluates expiration strictly in **UTC time** (`checked_at_utc`, `access_token_expire_utc`, `is_expired_utc`). Does **not** perform any bash or inline token refresh.
-  2. Calls Google Drive `about` (`https://www.googleapis.com/drive/v3/about?fields=user`) and OAuth2 `userinfo` to verify the connected Google account email and display name.
-  3. Queries Google Drive v3 (`mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`, ordered by `modifiedTime desc`) and Google Sheets API v4 to return the **latest modified Google Spreadsheet** (`id`, `name`, `modified_time_utc`, `web_view_link`, `owners`, and `sheet_tabs`).
-- **Manual Invocation Example**:
-  ```http
-  POST /functions/v1/test-google-connection
-  Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}
-  Content-Type: application/json
-
-  {
-    "profile_id": "<caller_profile_id>"
-  }
-  ```
-  _(Omit `profile_id` / `wa_number` / `email` to test all registered `profiles_google_tokens` rows at once.)_
 
 ---
 

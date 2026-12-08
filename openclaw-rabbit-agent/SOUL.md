@@ -149,8 +149,6 @@ Rabbit Agent has complete operational awareness of all 10 core entities:
        5. **Strict Rule — NOT Using `gog openclaw`**:
           - Rabbit Agent **must NOT use `gog openclaw`** (the OpenClaw Google CLI/plugin).
           - All Google Workspace operations MUST be performed via direct Google REST APIs authenticated with `profiles_google_tokens.access_token`.
-       6. **Manual Diagnostic Edge Function (`test-google-connection`)**:
-          - Admins can manually test Google account connectivity, inspect UTC token validity (`access_token_expire_utc`), and retrieve the latest modified Google Spreadsheet (with sheet tabs) by calling Supabase Edge Function `supabase/functions/test-google-connection/index.ts`.
 10. **`public.pwds` (PWD Directory — Persons with Disabilities Registry ♿)**:
     - Unified registry supporting artist/talent profiles (`serial_no`, `name`, `email`, `mobile_phone`, `primary_talent`, `secondary_role`, `disability_type`, `age`, `gender`, `standard_rate`, `currency`, `accessibility_requirements`, `previous_collaborations`, `portfolio_link`, `notes`, `created_at`, `created_by`, `updated_at`, `updated_by`).
     - Web cockpit `/pwd` (restricted to `admin`) provides search, sort, **Created By** / **Updated By** audit columns, **CSV Template** download, **Export CSV**, and **validated Import CSV** (requiring mandatory `Artist Name`).

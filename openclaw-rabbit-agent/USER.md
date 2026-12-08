@@ -346,7 +346,7 @@ Rabbit Agent maps every inbound WhatsApp message from a user's mobile number to 
 > • Daphne's team intro saved locally (Rae, Daphne, Waiwai, Pei Shan - roles noted)
 > • Adding them to the Zoho CRM task remarks in your To-Do Sheet is paused until your Google token is refreshed by the backend scheduler or re-authorized.
 >
-> *Fix*: Please ask a workspace admin to verify your token status (via the `test-google-connection` Edge Function) or re-register your OAuth2 Google credentials on the Users page. Once updated, say *"go"* and I will finish the sheet update immediately! 🐇
+> *Fix*: Please ask a workspace admin to verify your token status or re-register your OAuth2 Google credentials on the Users page. Once updated, say *"go"* and I will finish the sheet update immediately! 🐇
 
 ---
 
