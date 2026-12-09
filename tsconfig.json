@@ -38,7 +38,6 @@
   ],
   "exclude": [
     "node_modules",
-    "supabase",
-    "mcp-server"
+    "supabase"
   ]
 }

@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { CheckCircle2, ShieldAlert, Loader2, AlertCircle, Lock } from "lucide-react";
 
 interface AuthorizeClientProps {
-  mcpReqToken: string;
+  oauthTxToken: string;
   clientName: string;
   scope: string;
   userName: string;
@@ -15,7 +15,7 @@ interface AuthorizeClientProps {
 }
 
 export function AuthorizeClient({
-  mcpReqToken,
+  oauthTxToken,
   clientName,
   scope,
   userName,
@@ -32,7 +32,7 @@ export function AuthorizeClient({
       const res = await fetch("/api/oauth/consent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mcp_req: mcpReqToken, decision }),
+        body: JSON.stringify({ oauth_tx: oauthTxToken, decision }),
       });
 
       const data = (await res.json().catch(() => ({}))) as {

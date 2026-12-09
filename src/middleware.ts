@@ -56,10 +56,17 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const isAuthRoute = pathname === "/login" || pathname.startsWith("/auth");
   const isApiRoute = pathname.startsWith("/api");
+  const isMcpOrOAuthProtocolRoute =
+    pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
+    pathname.startsWith("/.well-known/") ||
+    pathname === "/oauth/register" ||
+    pathname === "/oauth/token" ||
+    pathname === "/oauth/userinfo";
   const origin = getPublicOrigin(request);
 
-  // API routes handle their own authentication and return JSON, not HTML redirects
-  if (isApiRoute) {
+  // API, MCP, and machine-to-machine OAuth endpoints handle their own Bearer/OAuth auth
+  if (isApiRoute || isMcpOrOAuthProtocolRoute) {
     return supabaseResponse;
   }
 

@@ -1,14 +1,14 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { requireSupabase } from "../supabase.js";
-import { getCallerFromExtra } from "./crm.js";
+import { requireSupabase } from "../supabase";
+import { getCallerFromExtra } from "./crm";
 import {
   formatSgtOffsetDatetime,
   getCallerGoogleAccessToken,
   googleApiFetch,
   GOOGLE_UNAVAILABLE_USER_MESSAGE,
-} from "../google-workspace.js";
+} from "../google-workspace";
 
 function googleErrorResult() {
   return {
@@ -408,10 +408,7 @@ export function registerGoogleWorkspaceTools(
       description:
         "Lists recent Google Drive files (spreadsheets, docs, folders) accessible to the signed-in user's personal Google account.",
       inputSchema: {
-        query: z
-          .string()
-          .optional()
-          .describe("Optional name substring filter"),
+        query: z.string().optional().describe("Optional name substring filter"),
         mime_type: z
           .enum(["spreadsheet", "document", "folder", "all"])
           .optional()

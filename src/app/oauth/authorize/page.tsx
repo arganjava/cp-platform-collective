@@ -2,58 +2,96 @@ import React from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createClient as createSupabaseJs } from "@supabase/supabase-js";
-import {
-  getMcpSharedSecret,
-  isAllowedMcpCallbackUrl,
-  verifyHmacToken,
-  type McpOAuthRequestPayload,
-} from "@/lib/mcp-oauth";
+import { resolveRegisteredClient, signPayload } from "@/lib/mcp/oauth";
+import type { OAuthAuthorizeTransaction } from "@/app/api/oauth/consent/route";
 import { AuthorizeClient } from "./authorize-client";
 import { AlertCircle } from "lucide-react";
 
 interface PageProps {
-  searchParams: Promise<{ mcp_req?: string }>;
+  searchParams: Promise<{
+    response_type?: string;
+    client_id?: string;
+    redirect_uri?: string;
+    code_challenge?: string;
+    code_challenge_method?: string;
+    state?: string;
+    scope?: string;
+  }>;
 }
 
 export default async function OAuthAuthorizePage({ searchParams }: PageProps) {
   const params = await searchParams;
-  const mcpReqToken = params.mcp_req?.trim() || "";
 
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user || !user.email) {
-    const target = mcpReqToken
-      ? `/oauth/authorize?mcp_req=${encodeURIComponent(mcpReqToken)}`
-      : "/oauth/authorize";
-    redirect(`/login?returnTo=${encodeURIComponent(target)}`);
-  }
-
-  const secret = getMcpSharedSecret();
-  let errorMessage: string | null = null;
-  let oauthReq: McpOAuthRequestPayload | null = null;
-
-  if (!secret) {
-    errorMessage =
-      "MCP OAuth bridge is not configured on this Cockpit server (missing MCP_OAUTH_SHARED_SECRET).";
-  } else if (!mcpReqToken) {
-    errorMessage = "Missing authorization request token (mcp_req). Please start the connection from ChatGPT.";
-  } else {
-    const verified = verifyHmacToken<McpOAuthRequestPayload>(mcpReqToken, secret);
-    if (!verified.valid) {
-      errorMessage = `Authorization request is invalid or expired (${verified.error}). Please restart the login flow from ChatGPT.`;
-    } else if (!isAllowedMcpCallbackUrl(verified.payload.callback_url)) {
-      errorMessage = "The requesting MCP callback URL is not permitted by this workspace.";
-    } else {
-      oauthReq = verified.payload;
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === "string" && v.length > 0) {
+      query.set(k, v);
     }
   }
 
-  // Resolve active team profile
+  if (!user || !user.email) {
+    const returnTo = query.toString()
+      ? `/oauth/authorize?${query.toString()}`
+      : "/oauth/authorize";
+    redirect(`/login?returnTo=${encodeURIComponent(returnTo)}`);
+  }
+
+  const responseType = (params.response_type || "").trim();
+  const clientId = (params.client_id || "").trim();
+  const redirectUri = (params.redirect_uri || "").trim();
+  const codeChallenge = (params.code_challenge || "").trim();
+  const codeChallengeMethod = (params.code_challenge_method || "S256").trim();
+  const state = (params.state || "").trim();
+  const scope = (params.scope || "mcp:tools offline_access").trim();
+
+  let errorMessage: string | null = null;
+  let oauthTxToken: string | null = null;
+  let clientName = "ChatGPT MCP Client";
+
+  if (responseType !== "code") {
+    errorMessage = "Unsupported OAuth response_type. Expected 'code'.";
+  } else {
+    const client = resolveRegisteredClient(clientId);
+    if (!client) {
+      errorMessage =
+        "Unknown or invalid client_id. Please reconnect this MCP app from ChatGPT so it can re-register cleanly.";
+    } else if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
+      errorMessage = "Invalid redirect_uri for the requesting MCP client.";
+    } else if (!codeChallenge || codeChallengeMethod !== "S256") {
+      errorMessage = "PKCE S256 code_challenge is required.";
+    } else {
+      clientName = client.client_name || "ChatGPT MCP Client";
+      const nowSec = Math.floor(Date.now() / 1000);
+      const txPayload: OAuthAuthorizeTransaction = {
+        type: "oauth_tx",
+        client_id: clientId,
+        client_name: clientName,
+        redirect_uri: redirectUri,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        state,
+        scope,
+        iat: nowSec,
+        exp: nowSec + 600,
+      };
+      oauthTxToken = signPayload(txPayload);
+    }
+  }
+
   const normalizedEmail = user.email.trim().toLowerCase();
-  let profile: { id: string; name: string | null; email: string; role: string; is_deleted?: boolean | null; deleted_at?: string | null } | null = null;
+  let profile: {
+    id: string;
+    name: string | null;
+    email: string;
+    role: string;
+    is_deleted?: boolean | null;
+    deleted_at?: string | null;
+  } | null = null;
 
   const { data: directProfile } = await supabase
     .from("profiles")
@@ -79,7 +117,7 @@ export default async function OAuthAuthorizePage({ searchParams }: PageProps) {
     }
   }
 
-  if (!profile || profile.is_deleted === true || profile.deleted_at !== null) {
+  if (!errorMessage && (!profile || profile.is_deleted === true || profile.deleted_at !== null)) {
     errorMessage =
       "Your account is not active in Collective Perspectives team profiles. Please contact your administrator.";
   }
@@ -100,7 +138,7 @@ export default async function OAuthAuthorizePage({ searchParams }: PageProps) {
           </div>
         </div>
 
-        {errorMessage || !oauthReq || !profile ? (
+        {errorMessage || !oauthTxToken || !profile ? (
           <div className="border border-destructive/40 bg-card p-6">
             <div className="flex items-start gap-3">
               <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-destructive" />
@@ -116,9 +154,9 @@ export default async function OAuthAuthorizePage({ searchParams }: PageProps) {
           </div>
         ) : (
           <AuthorizeClient
-            mcpReqToken={mcpReqToken}
-            clientName={oauthReq.client_name || "ChatGPT MCP Client"}
-            scope={oauthReq.scope || "mcp:tools"}
+            oauthTxToken={oauthTxToken}
+            clientName={clientName}
+            scope={scope}
             userName={profile.name || user.user_metadata?.full_name || normalizedEmail}
             userEmail={profile.email || normalizedEmail}
             userRole={role}

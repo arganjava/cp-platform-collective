@@ -15,10 +15,6 @@ export interface InvalidGoogleTokenResult {
   internalReason: "not_linked" | "token_missing" | "token_expired" | "db_error";
 }
 
-/**
- * Pure UTC expiration check for profiles_google_tokens.access_token_expire.
- * Always compares against UTC epoch ms (Date.now()).
- */
 export function isAccessTokenValidUtc(
   accessToken: string | null | undefined,
   accessTokenExpire: string | null | undefined,
@@ -34,11 +30,6 @@ export function isAccessTokenValidUtc(
   return expireMs > nowMs;
 }
 
-/**
- * READ-ONLY lookup on public.profiles_google_tokens.
- * NEVER reads google_refresh_token or google_client_secret.
- * NEVER triggers bash/shell refreshes or OAuth token exchanges.
- */
 export async function getCallerGoogleAccessToken(
   supabase: SupabaseClient,
   profileId: string
@@ -103,11 +94,6 @@ export class GoogleWorkspaceUnavailableError extends Error {
   }
 }
 
-/**
- * Direct Google REST API call wrapper.
- * On ANY failure (401, 403, invalid_client, invalid_grant, network failure, etc.),
- * throws GoogleWorkspaceUnavailableError containing ONLY the non-technical user message.
- */
 export async function googleApiFetch<T = unknown>(
   accessToken: string,
   url: string,
@@ -126,7 +112,6 @@ export async function googleApiFetch<T = unknown>(
     });
 
     if (!res.ok) {
-      // Log only HTTP status & endpoint path internally — never secrets or user-facing technical errors
       const parsedUrl = new URL(url);
       console.warn(
         `[GoogleWorkspace] Request failed (${res.status}) on ${parsedUrl.hostname}${parsedUrl.pathname}`

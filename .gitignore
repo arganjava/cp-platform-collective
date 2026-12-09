@@ -54,7 +54,4 @@ rabbit-agent/
 openclaw-rabbit-agent/backup
 openclaw-rabbit-agent/backup_running
 .idea/
-mcp-server/node_modules/
-mcp-server/dist/
 !.env.example
-!mcp-server/.env.example

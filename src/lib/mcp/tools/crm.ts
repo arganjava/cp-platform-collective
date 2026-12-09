@@ -3,16 +3,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AuthenticatedProfile } from "../oauth.js";
+import type { AuthenticatedProfile } from "../oauth";
 import {
   canAccessProject,
   canAccessTask,
   getCurrentSgtMonthString,
-  getScopedProjectIds,
   getScopedTaskIds,
   getTodaySgtDateString,
   requireSupabase,
-} from "../supabase.js";
+} from "../supabase";
 
 type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
@@ -219,7 +218,6 @@ export function registerCrmTools(
           assigned_profile_ids: Array.from(projectAssigneesMap.get(p.id) || []),
         }));
 
-        // Enforce strict RBAC scoping for non-admin
         if (caller.role !== "admin") {
           visible = visible.filter((p) => p.assigned_profile_ids.includes(caller.profileId));
         } else if (assignee && assignee.trim() && assignee !== "all") {
@@ -953,7 +951,7 @@ export function registerCrmTools(
     }
   );
 
-  // 13. get_closed_sales_summary (Admin Only — Dashboard Closed Monthly Metric)
+  // 13. get_closed_sales_summary (Admin Only)
   server.registerTool(
     "get_closed_sales_summary",
     {
@@ -989,7 +987,7 @@ export function registerCrmTools(
 
         if (error) throw new Error(error.message);
 
-        const latestStageMap = new Map<string, any>();
+        const latestStageMap = new Map<string, Record<string, unknown>>();
         for (const st of stages || []) {
           if (st.sale_id && !latestStageMap.has(st.sale_id)) {
             latestStageMap.set(st.sale_id, st);
@@ -998,7 +996,15 @@ export function registerCrmTools(
 
         const allClosed = (sales || [])
           .map((s) => {
-            const latest = latestStageMap.get(s.id);
+            const latest = latestStageMap.get(s.id) as
+              | {
+                  status?: string;
+                  value?: number | string;
+                  date?: string;
+                  created_at?: string;
+                  pic?: { name?: string };
+                }
+              | undefined;
             if (!latest || latest.status !== "Closed") return null;
             const stageTimestamp = latest.date || latest.created_at || s.date || s.created_at;
             const sgtMonth = stageTimestamp
@@ -1210,9 +1216,7 @@ export function registerCrmTools(
 
         let query = supabase
           .from("pwds")
-          .select(
-            "*, creator:created_by(id, name), updater:updated_by(id, name)"
-          )
+          .select("*, creator:created_by(id, name), updater:updated_by(id, name)")
           .order("name", { ascending: true });
 
         if (search && search.trim()) {
@@ -1233,7 +1237,7 @@ export function registerCrmTools(
     }
   );
 
-  // 17. create_pwd (Admin Only — Read/Create/Update/Manage ONLY, NO DELETE)
+  // 17. create_pwd (Admin Only — NO DELETE)
   server.registerTool(
     "create_pwd",
     {
@@ -1299,7 +1303,7 @@ export function registerCrmTools(
     }
   );
 
-  // 18. update_pwd (Admin Only — Read/Create/Update/Manage ONLY, NO DELETE)
+  // 18. update_pwd (Admin Only — NO DELETE)
   server.registerTool(
     "update_pwd",
     {

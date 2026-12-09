@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { registerCrmTools } from "./tools/crm.js";
-import { registerGoogleWorkspaceTools } from "./tools/google.js";
+import { registerCrmTools } from "./tools/crm";
+import { registerGoogleWorkspaceTools } from "./tools/google";
 
 export const CP_MCP_INSTRUCTIONS = `
 You are connected to the Collective Perspectives (CP) CRM & Google Workspace MCP Server.
@@ -41,7 +41,8 @@ export function createCpMcpServer(getSupabase: () => SupabaseClient | null): Mcp
     "cp://guidelines/operating-rules",
     {
       title: "Collective Perspectives Operating Guidelines",
-      description: "RBAC scoping, NO DELETE policy, SGT/SGD conventions, and Google Workspace error rules",
+      description:
+        "RBAC scoping, NO DELETE policy, SGT/SGD conventions, and Google Workspace error rules",
       mimeType: "text/markdown",
     },
     async () => ({
@@ -59,7 +60,8 @@ export function createCpMcpServer(getSupabase: () => SupabaseClient | null): Mcp
     "daily-briefing",
     {
       title: "Daily Operational Briefing",
-      description: "Generate a clean SGT operational briefing with overdue tasks and milestone check dates.",
+      description:
+        "Generate a clean SGT operational briefing with overdue tasks and milestone check dates.",
     },
     async () => ({
       messages: [

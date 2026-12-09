@@ -1,44 +1,55 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import { createClient } from "@supabase/supabase-js";
 import {
-  getMcpSharedSecret,
-  isAllowedMcpCallbackUrl,
-  signHmacToken,
-  verifyHmacToken,
-  type McpOAuthGrantPayload,
-  type McpOAuthRequestPayload,
-} from "@/lib/mcp-oauth";
+  resolveRegisteredClient,
+  signPayload,
+  verifySignedPayload,
+  type AuthorizationCodePayload,
+  type CpRole,
+} from "@/lib/mcp/oauth";
+
+export interface OAuthAuthorizeTransaction {
+  type: "oauth_tx";
+  client_id: string;
+  client_name: string;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: "S256";
+  state: string;
+  scope: string;
+  iat: number;
+  exp: number;
+}
 
 interface ConsentBody {
-  mcp_req?: string;
+  oauth_tx?: string;
   decision?: "approve" | "deny";
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const secret = getMcpSharedSecret();
-    if (!secret) {
+    const body = (await req.json().catch(() => ({}))) as ConsentBody;
+    const txToken = body.oauth_tx?.trim() || "";
+    const decision = body.decision === "deny" ? "deny" : "approve";
+
+    const verified = verifySignedPayload<OAuthAuthorizeTransaction>(txToken);
+    if (!verified.valid || verified.payload.type !== "oauth_tx") {
       return NextResponse.json(
-        { error: "MCP OAuth bridge is not configured on this server (missing MCP_OAUTH_SHARED_SECRET)." },
-        { status: 500 }
+        { error: "Authorization request is invalid or expired." },
+        { status: 400 }
       );
     }
 
-    const body = (await req.json().catch(() => ({}))) as ConsentBody;
-    const mcpReqToken = body.mcp_req?.trim() || "";
-    const decision = body.decision === "deny" ? "deny" : "approve";
+    const tx = verified.payload;
 
-    const verified = verifyHmacToken<McpOAuthRequestPayload>(mcpReqToken, secret);
-    if (!verified.valid) {
-      return NextResponse.json({ error: verified.error }, { status: 400 });
-    }
-
-    const oauthReq = verified.payload;
-    if (!isAllowedMcpCallbackUrl(oauthReq.callback_url)) {
+    // Re-verify client_id and redirect_uri integrity
+    const registered = resolveRegisteredClient(tx.client_id);
+    if (!registered || !registered.redirect_uris.includes(tx.redirect_uri)) {
       return NextResponse.json(
-        { error: "Callback URL is not in the allowed MCP server origins." },
-        { status: 403 }
+        { error: "Invalid OAuth client or redirect URI." },
+        { status: 400 }
       );
     }
 
@@ -50,22 +61,20 @@ export async function POST(req: NextRequest) {
 
     if (userError || !user || !user.email) {
       return NextResponse.json(
-        { error: "You must be signed in to Collective Perspectives to authorize MCP access." },
+        { error: "You must be signed in to Collective Perspectives to authorize access." },
         { status: 401 }
       );
     }
 
     if (decision === "deny") {
-      const denyUrl = new URL(oauthReq.callback_url);
+      const denyUrl = new URL(tx.redirect_uri);
       denyUrl.searchParams.set("error", "access_denied");
-      denyUrl.searchParams.set("redirect_uri", oauthReq.redirect_uri);
-      denyUrl.searchParams.set("state", oauthReq.state || "");
+      if (tx.state) denyUrl.searchParams.set("state", tx.state);
       return NextResponse.json({ redirectUrl: denyUrl.toString() });
     }
 
     const normalizedEmail = user.email.trim().toLowerCase();
 
-    // Look up active profile via user's session client first, then service role if needed
     let profile: {
       id: string;
       auth_user_id: string | null;
@@ -96,9 +105,7 @@ export async function POST(req: NextRequest) {
           .select("id, auth_user_id, email, name, role, is_deleted, deleted_at")
           .or(`auth_user_id.eq.${user.id},email.ilike.${normalizedEmail}`)
           .maybeSingle();
-        if (adminProfile) {
-          profile = adminProfile;
-        }
+        if (adminProfile) profile = adminProfile;
       }
     }
 
@@ -116,32 +123,40 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const normalizedRole: "admin" | "member" | "guest" =
-      profile.role === "admin" ? "admin" : profile.role === "member" ? "member" : "guest";
+    const normalizedRole: CpRole =
+      profile.role === "admin"
+        ? "admin"
+        : profile.role === "member"
+        ? "member"
+        : "guest";
 
     const nowSec = Math.floor(Date.now() / 1000);
-    const grantPayload: McpOAuthGrantPayload = {
+    const codePayload: AuthorizationCodePayload = {
+      type: "auth_code",
+      jti: crypto.randomUUID(),
       profile_id: profile.id,
       auth_user_id: user.id,
       email: profile.email || normalizedEmail,
       name: profile.name || user.user_metadata?.full_name || normalizedEmail,
       role: normalizedRole,
-      client_id: oauthReq.client_id,
-      redirect_uri: oauthReq.redirect_uri,
-      code_challenge: oauthReq.code_challenge,
+      client_id: registered.client_id,
+      redirect_uri: tx.redirect_uri,
+      code_challenge: tx.code_challenge,
       code_challenge_method: "S256",
-      state: oauthReq.state,
-      scope: oauthReq.scope,
-      nonce: oauthReq.nonce,
+      state: tx.state,
+      scope: tx.scope,
       iat: nowSec,
-      exp: nowSec + 180, // 3-minute short-lived grant assertion
+      exp: nowSec + 300,
     };
 
-    const mcpGrantToken = signHmacToken(grantPayload, secret);
-    const callbackRedirect = new URL(oauthReq.callback_url);
-    callbackRedirect.searchParams.set("mcp_grant", mcpGrantToken);
+    const code = signPayload(codePayload);
+    const redirectBack = new URL(tx.redirect_uri);
+    redirectBack.searchParams.set("code", code);
+    if (tx.state) {
+      redirectBack.searchParams.set("state", tx.state);
+    }
 
-    return NextResponse.json({ redirectUrl: callbackRedirect.toString() });
+    return NextResponse.json({ redirectUrl: redirectBack.toString() });
   } catch (err) {
     console.error("Unexpected error in /api/oauth/consent:", err);
     return NextResponse.json(

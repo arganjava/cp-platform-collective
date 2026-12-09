@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
-import type { McpConfig } from "./config.js";
+import { getMcpSigningSecret } from "./config";
 
 export type CpRole = "admin" | "member" | "guest";
 
@@ -21,37 +21,6 @@ export interface SignedClientPayload {
   iat: number;
 }
 
-export interface McpOAuthRequestPayload {
-  client_id: string;
-  client_name: string;
-  redirect_uri: string;
-  code_challenge: string;
-  code_challenge_method: "S256";
-  state: string;
-  scope: string;
-  callback_url: string;
-  nonce: string;
-  iat: number;
-  exp: number;
-}
-
-export interface McpOAuthGrantPayload {
-  profile_id: string;
-  auth_user_id: string;
-  email: string;
-  name: string;
-  role: CpRole;
-  client_id: string;
-  redirect_uri: string;
-  code_challenge: string;
-  code_challenge_method: "S256";
-  state: string;
-  scope: string;
-  nonce: string;
-  iat: number;
-  exp: number;
-}
-
 export interface AuthorizationCodePayload {
   type: "auth_code";
   jti: string;
@@ -64,6 +33,7 @@ export interface AuthorizationCodePayload {
   redirect_uri: string;
   code_challenge: string;
   code_challenge_method: "S256";
+  state: string;
   scope: string;
   iat: number;
   exp: number;
@@ -84,7 +54,10 @@ export interface JwtTokenPayload {
   exp: number;
 }
 
-export function signPayload<T extends object>(payload: T, secret: string): string {
+export function signPayload<T extends object>(
+  payload: T,
+  secret: string = getMcpSigningSecret()
+): string {
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = crypto.createHmac("sha256", secret).update(body).digest("base64url");
   return `${body}.${sig}`;
@@ -92,7 +65,7 @@ export function signPayload<T extends object>(payload: T, secret: string): strin
 
 export function verifySignedPayload<T extends object>(
   token: string,
-  secret: string
+  secret: string = getMcpSigningSecret()
 ): { valid: true; payload: T } | { valid: false; error: string } {
   if (!token || typeof token !== "string") {
     return { valid: false, error: "Missing token" };
@@ -126,7 +99,10 @@ export function verifySignedPayload<T extends object>(
   }
 }
 
-export function signJwt(payload: JwtTokenPayload, secret: string): string {
+export function signJwt(
+  payload: JwtTokenPayload,
+  secret: string = getMcpSigningSecret()
+): string {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" }), "utf8").toString(
     "base64url"
   );
@@ -138,7 +114,7 @@ export function signJwt(payload: JwtTokenPayload, secret: string): string {
 
 export function verifyJwt(
   token: string,
-  secret: string
+  secret: string = getMcpSigningSecret()
 ): { valid: true; payload: JwtTokenPayload } | { valid: false; error: string } {
   if (!token || typeof token !== "string") {
     return { valid: false, error: "Missing bearer token" };
@@ -186,14 +162,16 @@ export function isAllowedRedirectUri(uri: string): boolean {
 
 export function registerDynamicClient(
   input: { client_name?: unknown; redirect_uris?: unknown },
-  secret: string
-): {
-  ok: true;
-  client_id: string;
-  client_name: string;
-  redirect_uris: string[];
-  client_id_issued_at: number;
-} | { ok: false; error: string } {
+  secret: string = getMcpSigningSecret()
+):
+  | {
+      ok: true;
+      client_id: string;
+      client_name: string;
+      redirect_uris: string[];
+      client_id_issued_at: number;
+    }
+  | { ok: false; error: string } {
   if (!Array.isArray(input.redirect_uris) || input.redirect_uris.length === 0) {
     return { ok: false, error: "redirect_uris must be a non-empty array" };
   }
@@ -203,7 +181,8 @@ export function registerDynamicClient(
     if (typeof item !== "string" || !isAllowedRedirectUri(item.trim())) {
       return {
         ok: false,
-        error: "All redirect_uris must use https:// (or http://localhost / http://127.0.0.1 for local testing)",
+        error:
+          "All redirect_uris must use https:// (or http://localhost / http://127.0.0.1 for local testing)",
       };
     }
     redirectUris.push(item.trim());
@@ -236,7 +215,7 @@ export function registerDynamicClient(
 
 export function resolveRegisteredClient(
   clientId: string,
-  secret: string
+  secret: string = getMcpSigningSecret()
 ): SignedClientPayload | null {
   if (!clientId || !clientId.startsWith("cp_mcp_")) {
     return null;
@@ -263,12 +242,10 @@ export function verifyPkceS256(codeVerifier: string, codeChallenge: string): boo
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// Track single-use authorization codes in memory with automatic expiry sweep
 const consumedAuthCodes = new Map<string, number>();
 
 export function markAuthCodeConsumed(jti: string, expUnixSec: number): boolean {
   const now = Date.now();
-  // Clean expired entries opportunistically
   for (const [key, expiresAtMs] of consumedAuthCodes.entries()) {
     if (expiresAtMs < now) {
       consumedAuthCodes.delete(key);
@@ -281,23 +258,23 @@ export function markAuthCodeConsumed(jti: string, expUnixSec: number): boolean {
   return true;
 }
 
-export function getProtectedResourceMetadata(config: McpConfig) {
+export function getProtectedResourceMetadata(origin: string) {
   return {
-    resource: config.mcpPublicUrl,
-    authorization_servers: [config.mcpPublicUrl],
+    resource: `${origin}/mcp`,
+    authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: ["mcp:tools", "offline_access"],
     resource_name: "Collective Perspectives MCP Server",
   };
 }
 
-export function getAuthorizationServerMetadata(config: McpConfig) {
+export function getAuthorizationServerMetadata(origin: string) {
   return {
-    issuer: config.mcpPublicUrl,
-    authorization_endpoint: `${config.mcpPublicUrl}/oauth/authorize`,
-    token_endpoint: `${config.mcpPublicUrl}/oauth/token`,
-    registration_endpoint: `${config.mcpPublicUrl}/oauth/register`,
-    userinfo_endpoint: `${config.mcpPublicUrl}/oauth/userinfo`,
+    issuer: origin,
+    authorization_endpoint: `${origin}/oauth/authorize`,
+    token_endpoint: `${origin}/oauth/token`,
+    registration_endpoint: `${origin}/oauth/register`,
+    userinfo_endpoint: `${origin}/oauth/userinfo`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
@@ -315,15 +292,16 @@ export function issueAccessAndRefreshTokens(
     client_id: string;
     scope: string;
   },
-  config: McpConfig
+  origin: string,
+  secret: string = getMcpSigningSecret()
 ) {
   const nowSec = Math.floor(Date.now() / 1000);
-  const accessExp = nowSec + 3600; // 1 hour
-  const refreshExp = nowSec + 60 * 60 * 24 * 30; // 30 days
+  const accessExp = nowSec + 3600;
+  const refreshExp = nowSec + 60 * 60 * 24 * 30;
 
   const accessPayload: JwtTokenPayload = {
-    iss: config.mcpPublicUrl,
-    aud: config.mcpPublicUrl,
+    iss: origin,
+    aud: `${origin}/mcp`,
     sub: user.profile_id,
     email: user.email,
     name: user.name,
@@ -337,8 +315,8 @@ export function issueAccessAndRefreshTokens(
   };
 
   const refreshPayload: JwtTokenPayload = {
-    iss: config.mcpPublicUrl,
-    aud: config.mcpPublicUrl,
+    iss: origin,
+    aud: `${origin}/mcp`,
     sub: user.profile_id,
     email: user.email,
     name: user.name,
@@ -352,8 +330,8 @@ export function issueAccessAndRefreshTokens(
   };
 
   return {
-    access_token: signJwt(accessPayload, config.jwtSecret),
-    refresh_token: signJwt(refreshPayload, config.jwtSecret),
+    access_token: signJwt(accessPayload, secret),
+    refresh_token: signJwt(refreshPayload, secret),
     token_type: "Bearer" as const,
     expires_in: 3600,
     scope: user.scope,
@@ -361,9 +339,9 @@ export function issueAccessAndRefreshTokens(
 }
 
 export async function verifyBearerAndLoadProfile(
-  authHeader: string | undefined,
-  config: McpConfig,
-  supabase: SupabaseClient | null
+  authHeader: string | null | undefined,
+  supabase: SupabaseClient | null,
+  secret: string = getMcpSigningSecret()
 ): Promise<
   | { ok: true; authInfo: AuthInfo; profile: AuthenticatedProfile }
   | { ok: false; error: string }
@@ -373,7 +351,7 @@ export async function verifyBearerAndLoadProfile(
   }
 
   const token = authHeader.slice("Bearer ".length).trim();
-  const verified = verifyJwt(token, config.jwtSecret);
+  const verified = verifyJwt(token, secret);
   if (!verified.valid) {
     return { ok: false, error: verified.error };
   }
@@ -383,12 +361,12 @@ export async function verifyBearerAndLoadProfile(
     return { ok: false, error: "Invalid token type" };
   }
 
-  let role: CpRole = claims.role === "admin" ? "admin" : claims.role === "member" ? "member" : "guest";
+  let role: CpRole =
+    claims.role === "admin" ? "admin" : claims.role === "member" ? "member" : "guest";
   let name = claims.name;
   let email = claims.email;
   let authUserId: string | null = null;
 
-  // Re-verify active profile status in Supabase on live requests so deactivated users are immediately blocked
   if (supabase) {
     const { data: profileRow, error } = await supabase
       .from("profiles")

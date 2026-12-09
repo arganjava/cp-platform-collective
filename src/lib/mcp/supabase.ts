@@ -1,12 +1,15 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { McpConfig } from "./config.js";
-import type { AuthenticatedProfile } from "./oauth.js";
+import type { AuthenticatedProfile } from "./oauth";
 
-export function createServiceSupabaseClient(config: McpConfig): SupabaseClient | null {
-  if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
+export function createServiceSupabaseClient(): SupabaseClient | null {
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!supabaseUrl || !serviceRoleKey) {
     return null;
   }
-  return createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+  return createClient(supabaseUrl, serviceRoleKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
@@ -23,30 +26,15 @@ export function requireSupabase(supabase: SupabaseClient | null): SupabaseClient
   return supabase;
 }
 
-/**
- * Returns the set of project IDs visible to a non-admin caller, matching:
- *   project_profiles.profile_id = caller
- *   OR task_profiles.profile_id = caller -> tasks.project_id
- *   OR tasks.assignee_id = caller -> tasks.project_id
- */
 export async function getScopedProjectIds(
   supabase: SupabaseClient,
   profileId: string
 ): Promise<Set<string>> {
   const [{ data: projMembers }, { data: taskMembers }, { data: directTasks }] =
     await Promise.all([
-      supabase
-        .from("project_profiles")
-        .select("project_id")
-        .eq("profile_id", profileId),
-      supabase
-        .from("task_profiles")
-        .select("task_id")
-        .eq("profile_id", profileId),
-      supabase
-        .from("tasks")
-        .select("id, project_id")
-        .eq("assignee_id", profileId),
+      supabase.from("project_profiles").select("project_id").eq("profile_id", profileId),
+      supabase.from("task_profiles").select("task_id").eq("profile_id", profileId),
+      supabase.from("tasks").select("id, project_id").eq("assignee_id", profileId),
     ]);
 
   const projectIds = new Set<string>();
@@ -74,19 +62,12 @@ export async function getScopedProjectIds(
   return projectIds;
 }
 
-/**
- * Returns the set of task IDs visible to a non-admin caller, matching:
- *   task_profiles.profile_id = caller OR tasks.assignee_id = caller
- */
 export async function getScopedTaskIds(
   supabase: SupabaseClient,
   profileId: string
 ): Promise<Set<string>> {
   const [{ data: taskMembers }, { data: directTasks }] = await Promise.all([
-    supabase
-      .from("task_profiles")
-      .select("task_id")
-      .eq("profile_id", profileId),
+    supabase.from("task_profiles").select("task_id").eq("profile_id", profileId),
     supabase.from("tasks").select("id").eq("assignee_id", profileId),
   ]);
 
@@ -121,7 +102,6 @@ export async function canAccessTask(
 }
 
 export function getTodaySgtDateString(now = new Date()): string {
-  // Singapore Standard Time (UTC+8)
   const sgt = new Date(now.getTime() + 8 * 60 * 60 * 1000);
   const yyyy = sgt.getUTCFullYear();
   const mm = String(sgt.getUTCMonth() + 1).padStart(2, "0");
