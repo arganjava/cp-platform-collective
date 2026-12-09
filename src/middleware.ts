@@ -132,8 +132,9 @@ export async function middleware(request: NextRequest) {
   // Signed out users can only reach auth routes.
   if (!user && !isAuthRoute) {
     const loginUrl = new URL("/login", origin);
-    if (pathname !== "/") {
-      loginUrl.searchParams.set("returnTo", pathname);
+    const fullPath = `${pathname}${request.nextUrl.search}`;
+    if (fullPath !== "/") {
+      loginUrl.searchParams.set("returnTo", fullPath);
     }
     return NextResponse.redirect(loginUrl);
   }

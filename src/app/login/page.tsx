@@ -177,10 +177,14 @@ function LoginForm() {
     setLoading(true);
     try {
       const supabase = getSupabase();
+      const callbackUrl = new URL(`${window.location.origin}/auth/callback`);
+      if (returnTo && returnTo !== "/") {
+        callbackUrl.searchParams.set("next", returnTo);
+      }
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: callbackUrl.toString(),
         },
       });
       if (error) throw error;

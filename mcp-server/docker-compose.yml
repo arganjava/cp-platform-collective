@@ -1,0 +1,12 @@
+services:
+  cp-mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cp_mcp_server
+    container_name: cp_mcp_server
+    ports:
+      - "3002:3002"
+    env_file:
+      - .env
+    restart: unless-stopped
