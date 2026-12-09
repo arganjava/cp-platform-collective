@@ -2,15 +2,24 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isWorkspaceEmail } from "@/lib/supabase/email-policy";
 
+function isLocalHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return (
+    lower.startsWith("localhost") ||
+    lower.startsWith("127.0.0.1") ||
+    lower.startsWith("0.0.0.0") ||
+    lower.startsWith("[::1]")
+  );
+}
+
 function getPublicOrigin(request: NextRequest): string {
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const forwardedProto = request.headers.get("x-forwarded-proto") || "https";
-  if (forwardedHost) {
-    return `${forwardedProto}://${forwardedHost}`;
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  if (forwardedHost && !isLocalHost(forwardedHost)) {
+    return `https://${forwardedHost}`;
   }
 
-  const host = request.headers.get("host");
-  if (host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1")) {
+  const host = request.headers.get("host")?.trim();
+  if (host && !isLocalHost(host)) {
     return `https://${host}`;
   }
 
@@ -27,6 +36,23 @@ export async function middleware(request: NextRequest) {
 
   // Not configured yet — pass through so the app can render a setup notice.
   if (!url || !anonKey) {
+    return NextResponse.next({ request });
+  }
+
+  const { pathname } = request.nextUrl;
+  const isAuthRoute = pathname === "/login" || pathname.startsWith("/auth");
+  const isApiRoute = pathname.startsWith("/api");
+  const isMcpOrOAuthProtocolRoute =
+    pathname === "/mcp" ||
+    pathname.startsWith("/mcp/") ||
+    pathname.startsWith("/.well-known/") ||
+    pathname === "/oauth/register" ||
+    pathname === "/oauth/token" ||
+    pathname === "/oauth/userinfo";
+  const origin = getPublicOrigin(request);
+
+  // API, MCP, and machine-to-machine OAuth endpoints handle their own Bearer/OAuth auth
+  if (isApiRoute || isMcpOrOAuthProtocolRoute) {
     return NextResponse.next({ request });
   }
 
@@ -52,23 +78,6 @@ export async function middleware(request: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-
-  const { pathname } = request.nextUrl;
-  const isAuthRoute = pathname === "/login" || pathname.startsWith("/auth");
-  const isApiRoute = pathname.startsWith("/api");
-  const isMcpOrOAuthProtocolRoute =
-    pathname === "/mcp" ||
-    pathname.startsWith("/mcp/") ||
-    pathname.startsWith("/.well-known/") ||
-    pathname === "/oauth/register" ||
-    pathname === "/oauth/token" ||
-    pathname === "/oauth/userinfo";
-  const origin = getPublicOrigin(request);
-
-  // API, MCP, and machine-to-machine OAuth endpoints handle their own Bearer/OAuth auth
-  if (isApiRoute || isMcpOrOAuthProtocolRoute) {
-    return supabaseResponse;
-  }
 
   // Workspace policy: Accounts must have an active profile in public.profiles.
   // Deactivated accounts (is_deleted === true or deleted_at !== null) are forced to sign out.

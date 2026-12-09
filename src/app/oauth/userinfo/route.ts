@@ -26,7 +26,7 @@ export async function GET(request: Request) {
       {
         status: 401,
         headers: {
-          "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:tools"`,
+          "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"`,
           ...corsHeaders,
         },
       }

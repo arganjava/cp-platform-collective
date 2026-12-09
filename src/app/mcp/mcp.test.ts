@@ -1,11 +1,16 @@
 import crypto from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as mcpSupabase from "@/lib/mcp/supabase";
+import { getPublicOrigin } from "@/lib/mcp/config";
 import { computePkceS256, signPayload, type AuthorizationCodePayload } from "@/lib/mcp/oauth";
 import { GET as getProtectedResource } from "@/app/.well-known/oauth-protected-resource/route";
 import { GET as getProtectedResourceMcp } from "@/app/.well-known/oauth-protected-resource/mcp/route";
 import { GET as getAuthServerMetadata } from "@/app/.well-known/oauth-authorization-server/route";
+import { GET as getAuthServerMetadataMcp } from "@/app/.well-known/oauth-authorization-server/mcp/route";
 import { GET as getOidcMetadata } from "@/app/.well-known/openid-configuration/route";
+import { GET as getOidcMetadataMcp } from "@/app/.well-known/openid-configuration/mcp/route";
+import { GET as getMcpNestedAs } from "@/app/mcp/.well-known/oauth-authorization-server/route";
+import { GET as getMcpNestedOidc } from "@/app/mcp/.well-known/openid-configuration/route";
 import { POST as postRegister } from "@/app/oauth/register/route";
 import { POST as postToken } from "@/app/oauth/token/route";
 import { GET as getUserInfo } from "@/app/oauth/userinfo/route";
@@ -50,6 +55,16 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     vi.spyOn(mcpSupabase, "createServiceSupabaseClient").mockReturnValue(null);
   });
 
+  it("enforces https origin on public proxy hosts even if x-forwarded-proto is http", () => {
+    const req = new Request("http://localhost:3000/.well-known/oauth-authorization-server", {
+      headers: {
+        "x-forwarded-host": "cockpit-stg.collectivep.com",
+        "x-forwarded-proto": "http",
+      },
+    });
+    expect(getPublicOrigin(req)).toBe(ORIGIN);
+  });
+
   it("rejects unauthenticated POST /mcp with 401 and RFC 9728 WWW-Authenticate header", async () => {
     const res = await postMcp(
       makeReq("/mcp", {
@@ -65,27 +80,50 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     expect(res.status).toBe(401);
     const wwwAuth = res.headers.get("www-authenticate") || "";
     expect(wwwAuth).toContain(
-      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`
+      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`
     );
   });
 
-  it("publishes OAuth 2.1 Protected Resource and Authorization Server metadata on Cockpit origin", async () => {
-    const [prRes, prMcpRes, asRes, oidcRes] = await Promise.all([
+  it("publishes OAuth 2.1 Protected Resource and Authorization Server metadata across root and /mcp discovery paths", async () => {
+    const [
+      prRes,
+      prMcpRes,
+      asRes,
+      asMcpRes,
+      oidcRes,
+      oidcMcpRes,
+      nestedAsRes,
+      nestedOidcRes,
+    ] = await Promise.all([
       getProtectedResource(makeReq("/.well-known/oauth-protected-resource")),
       getProtectedResourceMcp(makeReq("/.well-known/oauth-protected-resource/mcp")),
       getAuthServerMetadata(makeReq("/.well-known/oauth-authorization-server")),
+      getAuthServerMetadataMcp(makeReq("/.well-known/oauth-authorization-server/mcp")),
       getOidcMetadata(makeReq("/.well-known/openid-configuration")),
+      getOidcMetadataMcp(makeReq("/.well-known/openid-configuration/mcp")),
+      getMcpNestedAs(makeReq("/mcp/.well-known/oauth-authorization-server")),
+      getMcpNestedOidc(makeReq("/mcp/.well-known/openid-configuration")),
     ]);
 
-    expect(prRes.status).toBe(200);
-    expect(prMcpRes.status).toBe(200);
-    expect(asRes.status).toBe(200);
-    expect(oidcRes.status).toBe(200);
+    for (const res of [
+      prRes,
+      prMcpRes,
+      asRes,
+      asMcpRes,
+      oidcRes,
+      oidcMcpRes,
+      nestedAsRes,
+      nestedOidcRes,
+    ]) {
+      expect(res.status).toBe(200);
+    }
 
     const pr = (await prRes.json()) as Record<string, unknown>;
     const prMcp = (await prMcpRes.json()) as Record<string, unknown>;
     const asMeta = (await asRes.json()) as Record<string, unknown>;
+    const asMcpMeta = (await asMcpRes.json()) as Record<string, unknown>;
     const oidcMeta = (await oidcRes.json()) as Record<string, unknown>;
+    const nestedAsMeta = (await nestedAsRes.json()) as Record<string, unknown>;
 
     expect(pr.resource).toBe(`${ORIGIN}/mcp`);
     expect(prMcp.resource).toBe(`${ORIGIN}/mcp`);
@@ -96,10 +134,12 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     expect(asMeta.token_endpoint).toBe(`${ORIGIN}/oauth/token`);
     expect(asMeta.registration_endpoint).toBe(`${ORIGIN}/oauth/register`);
     expect(asMeta.code_challenge_methods_supported).toEqual(["S256"]);
+    expect(asMcpMeta.registration_endpoint).toBe(`${ORIGIN}/oauth/register`);
     expect(oidcMeta.authorization_endpoint).toBe(`${ORIGIN}/oauth/authorize`);
+    expect(nestedAsMeta.registration_endpoint).toBe(`${ORIGIN}/oauth/register`);
   });
 
-  it("registers dynamic clients via /oauth/register and blocks unsafe redirect_uris", async () => {
+  it("registers dynamic clients via /oauth/register, honors token_endpoint_auth_method, and blocks unsafe redirect_uris", async () => {
     const badRes = await postRegister(
       makeReq("/oauth/register", {
         method: "POST",
@@ -119,6 +159,7 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
         body: JSON.stringify({
           client_name: "ChatGPT",
           redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+          token_endpoint_auth_method: "none",
         }),
       })
     );
@@ -126,10 +167,28 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     const body = (await goodRes.json()) as Record<string, unknown>;
     expect(typeof body.client_id).toBe("string");
     expect((body.client_id as string).startsWith("cp_mcp_")).toBe(true);
+    expect(body.token_endpoint_auth_method).toBe("none");
+    expect(body.client_secret).toBeUndefined();
+
+    const secretClientRes = await postRegister(
+      makeReq("/oauth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "ChatGPT Confidential",
+          redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+          token_endpoint_auth_method: "client_secret_post",
+        }),
+      })
+    );
+    expect(secretClientRes.status).toBe(201);
+    const secretBody = (await secretClientRes.json()) as Record<string, unknown>;
+    expect(secretBody.token_endpoint_auth_method).toBe("client_secret_post");
+    expect(typeof secretBody.client_secret).toBe("string");
   });
 
-  it("completes PKCE token exchange, enforces single-use auth code + refresh_token, and exposes non-destructive MCP tools", async () => {
-    // 1. Register client
+  it("completes PKCE token exchange (both public and client_secret_post), enforces single-use auth code + refresh_token, and exposes non-destructive MCP tools", async () => {
+    // 1. Register confidential client
     const regRes = await postRegister(
       makeReq("/oauth/register", {
         method: "POST",
@@ -137,10 +196,11 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
         body: JSON.stringify({
           client_name: "ChatGPT Connector",
           redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+          token_endpoint_auth_method: "client_secret_post",
         }),
       })
     );
-    const reg = (await regRes.json()) as { client_id: string };
+    const reg = (await regRes.json()) as { client_id: string; client_secret: string };
 
     const codeVerifier = "a".repeat(64);
     const codeChallenge = computePkceS256(codeVerifier);
@@ -166,7 +226,24 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
 
     const code = signPayload(authCodePayload);
 
-    // 2. Reject bad PKCE verifier
+    // 2. Reject invalid client_secret
+    const badSecretRes = await postToken(
+      makeReq("/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+          client_id: reg.client_id,
+          client_secret: "wrong_secret",
+          code_verifier: codeVerifier,
+        }).toString(),
+      })
+    );
+    expect(badSecretRes.status).toBe(401);
+
+    // 3. Reject bad PKCE verifier
     const badPkceRes = await postToken(
       makeReq("/oauth/token", {
         method: "POST",
@@ -176,13 +253,14 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
           code,
           redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
           client_id: reg.client_id,
+          client_secret: reg.client_secret,
           code_verifier: "b".repeat(64),
         }).toString(),
       })
     );
     expect(badPkceRes.status).toBe(400);
 
-    // 3. Exchange valid PKCE verifier for access + refresh token
+    // 4. Exchange valid PKCE verifier + client_secret for access + refresh token
     const tokenRes = await postToken(
       makeReq("/oauth/token", {
         method: "POST",
@@ -192,6 +270,7 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
           code,
           redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
           client_id: reg.client_id,
+          client_secret: reg.client_secret,
           code_verifier: codeVerifier,
         }).toString(),
       })
@@ -206,7 +285,7 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     expect(tokens.access_token).toBeTruthy();
     expect(tokens.refresh_token).toBeTruthy();
 
-    // 4. Reject authorization code replay
+    // 5. Reject authorization code replay
     const replayRes = await postToken(
       makeReq("/oauth/token", {
         method: "POST",
@@ -216,13 +295,14 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
           code,
           redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
           client_id: reg.client_id,
+          client_secret: reg.client_secret,
           code_verifier: codeVerifier,
         }).toString(),
       })
     );
     expect(replayRes.status).toBe(400);
 
-    // 5. Refresh token works
+    // 6. Refresh token works
     const refreshRes = await postToken(
       makeReq("/oauth/token", {
         method: "POST",
@@ -236,7 +316,7 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     expect(refreshRes.status).toBe(200);
     const refreshed = (await refreshRes.json()) as { access_token: string };
 
-    // 6. Verify /oauth/userinfo
+    // 7. Verify /oauth/userinfo
     const userInfoRes = await getUserInfo(
       makeReq("/oauth/userinfo", {
         headers: { Authorization: `Bearer ${refreshed.access_token}` },
@@ -247,7 +327,7 @@ describe("Integrated Next.js /mcp & OAuth 2.1 routes", () => {
     expect(userInfo.email).toBe("admin@collectivep.com");
     expect(userInfo.role).toBe("admin");
 
-    // 7. Call POST /mcp tools/list and verify tools & zero delete operations
+    // 8. Call POST /mcp tools/list and verify tools & zero delete operations
     const mcpRes = await postMcp(
       makeReq("/mcp", {
         method: "POST",

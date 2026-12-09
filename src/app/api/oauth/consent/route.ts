@@ -85,27 +85,32 @@ export async function POST(req: NextRequest) {
       deleted_at?: string | null;
     } | null = null;
 
-    const { data: userProfile } = await supabase
-      .from("profiles")
-      .select("id, auth_user_id, email, name, role, is_deleted, deleted_at")
-      .or(`auth_user_id.eq.${user.id},email.ilike.${normalizedEmail}`)
-      .maybeSingle();
+    const lookupProfile = async (client: { from: typeof supabase.from }) => {
+      const { data: byAuth } = await client
+        .from("profiles")
+        .select("id, auth_user_id, email, name, role, is_deleted, deleted_at")
+        .eq("auth_user_id", user.id)
+        .maybeSingle();
+      if (byAuth) return byAuth;
 
-    if (userProfile) {
-      profile = userProfile;
-    } else {
+      const { data: byEmail } = await client
+        .from("profiles")
+        .select("id, auth_user_id, email, name, role, is_deleted, deleted_at")
+        .ilike("email", normalizedEmail)
+        .maybeSingle();
+      return byEmail || null;
+    };
+
+    profile = await lookupProfile(supabase);
+
+    if (!profile) {
       const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
       const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
       if (supabaseUrl && serviceRoleKey) {
         const adminClient = createClient(supabaseUrl, serviceRoleKey, {
           auth: { autoRefreshToken: false, persistSession: false },
         });
-        const { data: adminProfile } = await adminClient
-          .from("profiles")
-          .select("id, auth_user_id, email, name, role, is_deleted, deleted_at")
-          .or(`auth_user_id.eq.${user.id},email.ilike.${normalizedEmail}`)
-          .maybeSingle();
-        if (adminProfile) profile = adminProfile;
+        profile = await lookupProfile(adminClient);
       }
     }
 

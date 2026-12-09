@@ -4,6 +4,7 @@ import {
   issueAccessAndRefreshTokens,
   markAuthCodeConsumed,
   resolveRegisteredClient,
+  verifyClientSecret,
   verifyJwt,
   verifyPkceS256,
   verifySignedPayload,
@@ -35,6 +36,27 @@ async function parseTokenBody(request: Request): Promise<Record<string, string>>
   return out;
 }
 
+function parseBasicClientCredentials(
+  authHeader: string | null
+): { clientId: string; clientSecret: string } | null {
+  if (!authHeader || !authHeader.startsWith("Basic ")) {
+    return null;
+  }
+  try {
+    const decoded = Buffer.from(authHeader.slice("Basic ".length).trim(), "base64").toString(
+      "utf8"
+    );
+    const sep = decoded.indexOf(":");
+    if (sep <= 0) return null;
+    return {
+      clientId: decodeURIComponent(decoded.slice(0, sep)),
+      clientSecret: decodeURIComponent(decoded.slice(sep + 1)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function OPTIONS(request: Request) {
   return new Response(null, { status: 204, headers: getMcpCorsHeaders(request) });
 }
@@ -48,13 +70,15 @@ export async function POST(request: Request) {
   };
 
   const body = await parseTokenBody(request);
+  const basicCreds = parseBasicClientCredentials(request.headers.get("authorization"));
   const grantType = body.grant_type || "";
+  const effectiveClientId = body.client_id || basicCreds?.clientId || "";
+  const effectiveClientSecret = body.client_secret || basicCreds?.clientSecret || "";
 
   if (grantType === "authorization_code") {
     const code = body.code || "";
     const codeVerifier = body.code_verifier || "";
     const redirectUri = body.redirect_uri || "";
-    const clientId = body.client_id || "";
 
     const verified = verifySignedPayload<AuthorizationCodePayload>(code);
     if (!verified.valid || verified.payload.type !== "auth_code") {
@@ -75,14 +99,26 @@ export async function POST(request: Request) {
       );
     }
 
-    if (clientId) {
-      const resolved = resolveRegisteredClient(clientId);
+    if (effectiveClientId) {
+      const resolved = resolveRegisteredClient(effectiveClientId);
       const expectedShortId =
         resolveRegisteredClient(payload.client_id)?.client_id || payload.client_id;
       if (!resolved || resolved.client_id !== expectedShortId) {
         return NextResponse.json(
           { error: "invalid_client", error_description: "client_id mismatch." },
           { status: 400, headers }
+        );
+      }
+
+      if (
+        (resolved.token_endpoint_auth_method === "client_secret_post" ||
+          resolved.token_endpoint_auth_method === "client_secret_basic") &&
+        (!effectiveClientSecret ||
+          !verifyClientSecret(effectiveClientId, effectiveClientSecret))
+      ) {
+        return NextResponse.json(
+          { error: "invalid_client", error_description: "Invalid client_secret." },
+          { status: 401, headers }
         );
       }
     }
@@ -135,6 +171,15 @@ export async function POST(request: Request) {
     }
 
     const claims = verified.payload;
+    if (effectiveClientId && effectiveClientSecret) {
+      if (!verifyClientSecret(effectiveClientId, effectiveClientSecret)) {
+        return NextResponse.json(
+          { error: "invalid_client", error_description: "Invalid client_secret." },
+          { status: 401, headers }
+        );
+      }
+    }
+
     let role: CpRole = claims.role;
     let name = claims.name;
     let email = claims.email;

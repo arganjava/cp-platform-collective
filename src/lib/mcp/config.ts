@@ -7,24 +7,53 @@ export function getMcpSigningSecret(): string {
     process.env.MCP_OAUTH_SHARED_SECRET?.trim() ||
     process.env.MCP_JWT_SECRET?.trim() ||
     "";
-  return fromEnv.length >= 16 ? fromEnv : ephemeralSigningSecret;
+  if (fromEnv.length >= 16) {
+    return fromEnv;
+  }
+
+  // In PM2 cluster mode or multi-worker deployments, derive a deterministic
+  // server-side signing key from SUPABASE_SERVICE_ROLE_KEY so all workers share
+  // the same HMAC key even before MCP_OAUTH_SHARED_SECRET is explicitly set.
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "";
+  if (serviceRoleKey.length >= 16) {
+    return crypto
+      .createHmac("sha256", serviceRoleKey)
+      .update("cp-mcp-oauth-signing-key-v1")
+      .digest("hex");
+  }
+
+  return ephemeralSigningSecret;
+}
+
+function isLocalHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return (
+    lower.startsWith("localhost") ||
+    lower.startsWith("127.0.0.1") ||
+    lower.startsWith("0.0.0.0") ||
+    lower.startsWith("[::1]")
+  );
 }
 
 export function getPublicOrigin(request: Request): string {
   const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const forwardedProto =
-    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-  if (forwardedHost) {
-    return `${forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
+  if (forwardedHost && !isLocalHost(forwardedHost)) {
+    return `https://${forwardedHost}`.replace(/\/+$/, "");
   }
 
   const host = request.headers.get("host")?.trim();
-  if (host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1")) {
+  if (host && !isLocalHost(host)) {
     return `https://${host}`.replace(/\/+$/, "");
   }
 
   if (process.env.NEXT_PUBLIC_APP_URL) {
     return process.env.NEXT_PUBLIC_APP_URL.trim().replace(/\/+$/, "");
+  }
+
+  if (forwardedHost) {
+    const forwardedProto =
+      request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "http";
+    return `${forwardedProto}://${forwardedHost}`.replace(/\/+$/, "");
   }
 
   return new URL(request.url).origin.replace(/\/+$/, "");

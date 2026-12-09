@@ -4,6 +4,7 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { getMcpSigningSecret } from "./config";
 
 export type CpRole = "admin" | "member" | "guest";
+export type TokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
 
 export interface AuthenticatedProfile {
   profileId: string;
@@ -18,6 +19,7 @@ export interface SignedClientPayload {
   client_id: string;
   client_name: string;
   redirect_uris: string[];
+  token_endpoint_auth_method?: TokenEndpointAuthMethod;
   iat: number;
 }
 
@@ -160,15 +162,57 @@ export function isAllowedRedirectUri(uri: string): boolean {
   }
 }
 
+export function deriveClientSecret(
+  signedClientId: string,
+  secret: string = getMcpSigningSecret()
+): string {
+  return `cp_sec_${crypto
+    .createHmac("sha256", secret)
+    .update(`client-secret:${signedClientId}`)
+    .digest("base64url")}`;
+}
+
+export function verifyClientSecret(
+  signedClientId: string,
+  providedSecret: string,
+  secret: string = getMcpSigningSecret()
+): boolean {
+  const staticId = process.env.MCP_OAUTH_STATIC_CLIENT_ID?.trim();
+  const staticSecret = process.env.MCP_OAUTH_STATIC_CLIENT_SECRET?.trim();
+  if (staticId && staticSecret && signedClientId === staticId) {
+    const a = Buffer.from(providedSecret, "utf8");
+    const b = Buffer.from(staticSecret, "utf8");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  const expected = deriveClientSecret(signedClientId, secret);
+  const a = Buffer.from(providedSecret, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export function registerDynamicClient(
-  input: { client_name?: unknown; redirect_uris?: unknown },
+  input: {
+    client_name?: unknown;
+    redirect_uris?: unknown;
+    token_endpoint_auth_method?: unknown;
+    grant_types?: unknown;
+    response_types?: unknown;
+    scope?: unknown;
+  },
   secret: string = getMcpSigningSecret()
 ):
   | {
       ok: true;
       client_id: string;
+      client_secret?: string;
+      client_secret_expires_at?: number;
       client_name: string;
       redirect_uris: string[];
+      grant_types: string[];
+      response_types: string[];
+      token_endpoint_auth_method: TokenEndpointAuthMethod;
+      scope: string;
       client_id_issued_at: number;
     }
   | { ok: false; error: string } {
@@ -188,6 +232,24 @@ export function registerDynamicClient(
     redirectUris.push(item.trim());
   }
 
+  let authMethod: TokenEndpointAuthMethod = "none";
+  if (typeof input.token_endpoint_auth_method === "string") {
+    const requested = input.token_endpoint_auth_method.trim();
+    if (
+      requested === "none" ||
+      requested === "client_secret_post" ||
+      requested === "client_secret_basic"
+    ) {
+      authMethod = requested;
+    } else {
+      return {
+        ok: false,
+        error:
+          "Unsupported token_endpoint_auth_method. Supported values: none, client_secret_post, client_secret_basic",
+      };
+    }
+  }
+
   const clientName =
     typeof input.client_name === "string" && input.client_name.trim()
       ? input.client_name.trim().slice(0, 80)
@@ -200,24 +262,80 @@ export function registerDynamicClient(
     client_id: rawId,
     client_name: clientName,
     redirect_uris: redirectUris,
+    token_endpoint_auth_method: authMethod,
     iat,
   };
 
   const signedClientId = `cp_mcp_${signPayload(clientPayload, secret)}`;
-  return {
-    ok: true,
+  const scope =
+    typeof input.scope === "string" && input.scope.trim()
+      ? input.scope.trim()
+      : "mcp:tools offline_access";
+
+  const grantTypes =
+    Array.isArray(input.grant_types) && input.grant_types.length > 0
+      ? input.grant_types.filter(
+          (g): g is string => g === "authorization_code" || g === "refresh_token"
+        )
+      : ["authorization_code", "refresh_token"];
+  const responseTypes =
+    Array.isArray(input.response_types) && input.response_types.length > 0
+      ? input.response_types.filter((r): r is string => r === "code")
+      : ["code"];
+
+  const base = {
+    ok: true as const,
     client_id: signedClientId,
     client_name: clientName,
     redirect_uris: redirectUris,
+    grant_types: grantTypes.length > 0 ? grantTypes : ["authorization_code", "refresh_token"],
+    response_types: responseTypes.length > 0 ? responseTypes : ["code"],
+    token_endpoint_auth_method: authMethod,
+    scope,
     client_id_issued_at: iat,
   };
+
+  if (authMethod === "client_secret_post" || authMethod === "client_secret_basic") {
+    return {
+      ...base,
+      client_secret: deriveClientSecret(signedClientId, secret),
+      client_secret_expires_at: 0,
+    };
+  }
+
+  return base;
 }
 
 export function resolveRegisteredClient(
   clientId: string,
   secret: string = getMcpSigningSecret()
 ): SignedClientPayload | null {
-  if (!clientId || !clientId.startsWith("cp_mcp_")) {
+  if (!clientId) {
+    return null;
+  }
+
+  const staticId = process.env.MCP_OAUTH_STATIC_CLIENT_ID?.trim();
+  if (staticId && clientId === staticId) {
+    const configuredRedirects = (
+      process.env.MCP_OAUTH_STATIC_REDIRECT_URIS?.trim() ||
+      "https://chatgpt.com/connector_platform_oauth_redirect"
+    )
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      v: 1,
+      client_id: staticId,
+      client_name: "Pre-registered MCP Client",
+      redirect_uris: configuredRedirects,
+      token_endpoint_auth_method: process.env.MCP_OAUTH_STATIC_CLIENT_SECRET?.trim()
+        ? "client_secret_post"
+        : "none",
+      iat: 0,
+    };
+  }
+
+  if (!clientId.startsWith("cp_mcp_")) {
     return null;
   }
   const token = clientId.slice("cp_mcp_".length);
